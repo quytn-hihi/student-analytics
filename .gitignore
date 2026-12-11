@@ -1,0 +1,6 @@
+.venv/
+.env
+__pycache__/
+.pytest_cache/
+CLAUDE.md
+ANTI_AI_SLOP.md
