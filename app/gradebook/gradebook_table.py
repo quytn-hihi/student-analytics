@@ -20,7 +20,7 @@ NUMBER, CODE, NAME = 0, 1, 2
 FIRST_SCORE = 3
 TOTAL = FIRST_SCORE + len(COMPONENTS)
 LETTER, GPA, STATUS = TOTAL + 1, TOTAL + 2, TOTAL + 3
-DELETE = STATUS + 1  # thùng rác ở cuối dòng
+EDIT, DELETE = STATUS + 1, STATUS + 2  # hai nút ở cuối dòng
 COLUMN_COUNT = DELETE + 1
 
 _HEADERS = {
@@ -31,18 +31,27 @@ _HEADERS = {
     LETTER: "Điểm chữ",
     GPA: "Hệ 4",
     STATUS: "Kết quả",
+    EDIT: "",
     DELETE: "",
 }
 # Cộng lại vừa khít cửa sổ ở kích thước nhỏ nhất (window_size.MIN_WIDTH)
-_WIDTHS = {NUMBER: 40, CODE: 76, TOTAL: 96, LETTER: 70, GPA: 44, STATUS: 92, DELETE: 36}
+_WIDTHS = {
+    NUMBER: 36, CODE: 74, TOTAL: 94, LETTER: 70, GPA: 40, STATUS: 78, EDIT: 30, DELETE: 34,
+}
 _SCORE_WIDTH = 83
-_NAME_MIN_WIDTH = 136
+_NAME_MIN_WIDTH = 134
 _PADDING = 6
 
 _CENTER = Qt.AlignmentFlag.AlignCenter
 _LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 _RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
 Role = Qt.ItemDataRole
+
+# Nút ở cuối dòng: (biểu tượng, màu khi trỏ chuột vào, tên)
+_ACTIONS = {
+    EDIT: (FluentIcon.EDIT, theme.ACCENT, "Sửa"),
+    DELETE: (FluentIcon.DELETE, theme.DANGER, "Xóa"),
+}
 
 
 def component_at(column: int):
@@ -93,11 +102,11 @@ class GradebookModel(QAbstractTableModel):
             invalid = self.invalid_score(index)
             if invalid:
                 return invalid.reason
-            if column == DELETE:
-                return "Xóa sinh viên"
+            if column in _ACTIONS:
+                return f"{_ACTIONS[column][2]} sinh viên"
             return self.gradebook.rows[index.row()].name if column == NAME else None
-        if role == Role.AccessibleTextRole and column == DELETE:
-            return f"Xóa {self.gradebook.rows[index.row()].name}"
+        if role == Role.AccessibleTextRole and column in _ACTIONS:
+            return f"{_ACTIONS[column][2]} {self.gradebook.rows[index.row()].name}"
         return None
 
     def _text(self, row: int, column: int) -> str:
@@ -111,7 +120,7 @@ class GradebookModel(QAbstractTableModel):
             return student.code
         if column == NAME:
             return student.name
-        if column == DELETE:
+        if column in _ACTIONS:
             return ""
         result = self.gradebook.result(row)
         if result is None:
@@ -201,11 +210,12 @@ class GradebookDelegate(TableItemDelegate):
         if component_at(column):
             is_current = index == view.currentIndex()
             self._draw_score(painter, rect, text, model.invalid_score(index), is_current)
-        elif column == DELETE:
-            color = theme.DANGER if row == view.delete_hover else theme.INK_MUTED
-            icon = QRectF(0, 0, 15, 15)
-            icon.moveCenter(QRectF(rect).center())
-            FluentIcon.DELETE.render(painter, icon, fill=color)
+        elif column in _ACTIONS:
+            icon, hover_color, _ = _ACTIONS[column]
+            area = QRectF(0, 0, 15, 15)
+            area.moveCenter(QRectF(rect).center())
+            hovered = view.hovered_action == (row, column)
+            icon.render(painter, area, fill=hover_color if hovered else theme.INK_MUTED)
         elif column == LETTER and text:
             draw_letter(painter, rect, text)
         else:
@@ -276,9 +286,12 @@ class GradebookDelegate(TableItemDelegate):
 
 
 class GradebookTable(TableView):
+    edit_requested = pyqtSignal(int)  # bấm nút Sửa ở dòng này
     delete_requested = pyqtSignal(int)  # bấm thùng rác ở dòng này
 
-    delete_hover = -1  # dòng có thùng rác đang được trỏ chuột
+    # Nút cuối dòng, dạng (dòng, cột), đang được trỏ chuột hoặc đang được nhấn giữ
+    hovered_action: tuple[int, int] | None = None
+    _pressed_action: tuple[int, int] | None = None
 
     def __init__(self, model: GradebookModel, parent=None):
         super().__init__(parent)
@@ -308,34 +321,58 @@ class GradebookTable(TableView):
         header = self.horizontalHeader()
         header.setFixedHeight(48)
         header.setSectionsClickable(False)
-        header.setMinimumSectionSize(36)
+        header.setMinimumSectionSize(30)
         for column in range(COLUMN_COUNT):
             if column != NAME:
                 self.setColumnWidth(column, _WIDTHS.get(column, _SCORE_WIDTH))
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
         self.update_columns()
-        self.clicked.connect(self._on_clicked)
 
-    # ---- Thùng rác
+    # ---- Nút Sửa và thùng rác ở cuối dòng
 
-    def _on_clicked(self, index):
-        if index.column() == DELETE:
-            self.delete_requested.emit(index.row())
+    def _action_at(self, position) -> tuple[int, int] | None:
+        index = self.indexAt(position)
+        return (index.row(), index.column()) if index.column() in _ACTIONS else None
+
+    def mousePressEvent(self, e):
+        action = self._action_at(e.pos())
+        if e.button() != Qt.MouseButton.LeftButton or action is None:
+            super().mousePressEvent(e)
+            return
+        # Tự xử lý để không làm mất các dòng đang chọn: chọn nhiều người rồi bấm thùng rác
+        # ở một trong số đó là xóa tất cả những người đang chọn.
+        self.commit_editor()
+        self._pressed_action = action
+        if action[0] not in self.selected_rows:
+            self.selectRow(action[0])
+
+    def mouseReleaseEvent(self, e):
+        if self._pressed_action is None:
+            super().mouseReleaseEvent(e)
+            return
+        pressed, self._pressed_action = self._pressed_action, None
+        if self._action_at(e.pos()) == pressed:  # rê ra ngoài rồi mới thả thì thôi
+            row, column = pressed
+            (self.edit_requested if column == EDIT else self.delete_requested).emit(row)
+
+    def mouseDoubleClickEvent(self, e):
+        if self._action_at(e.pos()) is None:
+            super().mouseDoubleClickEvent(e)
 
     def mouseMoveEvent(self, e):
-        super().mouseMoveEvent(e)
-        index = self.indexAt(e.pos())
-        self._set_delete_hover(index.row() if index.column() == DELETE else -1)
+        if self._pressed_action is None:
+            super().mouseMoveEvent(e)
+        self._set_hovered_action(self._action_at(e.pos()))
 
     def leaveEvent(self, e):
         super().leaveEvent(e)
-        self._set_delete_hover(-1)
+        self._set_hovered_action(None)
 
-    def _set_delete_hover(self, row: int):
-        if row != self.delete_hover:
-            self.delete_hover = row
+    def _set_hovered_action(self, action: tuple[int, int] | None):
+        if action != self.hovered_action:
+            self.hovered_action = action
             hand, arrow = Qt.CursorShape.PointingHandCursor, Qt.CursorShape.ArrowCursor
-            self.viewport().setCursor(arrow if row < 0 else hand)
+            self.viewport().setCursor(hand if action else arrow)
             self.viewport().update()
 
     # ---- Độ rộng cột

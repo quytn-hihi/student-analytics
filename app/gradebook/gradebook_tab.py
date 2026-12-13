@@ -73,7 +73,6 @@ class GradebookTab(QWidget):
         root.setSpacing(10)
         root.addLayout(self._build_toolbar())
         root.addWidget(self._build_weights())
-        root.addWidget(self.locked_label)
         root.addWidget(self.table, 1)
         root.addWidget(self.empty_label, 1)
 
@@ -81,21 +80,16 @@ class GradebookTab(QWidget):
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         shortcut.activated.connect(self._save_by_keyboard)
 
-        # Đợi bảng xử lý xong cú bấm chuột rồi mới hỏi và xóa
-        self.table.delete_requested.connect(
-            lambda row: self._confirm_and_delete([row]), Qt.ConnectionType.QueuedConnection
-        )
+        # Đợi bảng xử lý xong cú bấm chuột rồi mới mở hộp thoại
+        queued = Qt.ConnectionType.QueuedConnection
+        self.table.edit_requested.connect(self.edit_student, queued)
+        self.table.delete_requested.connect(self.delete_student, queued)
         self.model.edited.connect(self.update_state)
         self.model.modelReset.connect(self.update_state)
-        self.table.selectionModel().selectionChanged.connect(lambda *_: self.update_state())
         self.update_state()
 
     def _build_weights(self) -> QWidget:
-        """Các ô trọng số trên một dòng, ngay trên tiêu đề cột của bảng.
-
-        Khi trọng số đã khóa thì ẩn đi, thay bằng một dòng chữ.
-        """
-        self.locked_label = make_label("", theme.SIZE_BODY, theme.INK_MUTED)
+        """Các ô trọng số trên một dòng, ngay trên tiêu đề cột của bảng. Khóa rồi thì ẩn đi."""
         self.weights_row = QWidget(self)
         row = QHBoxLayout(self.weights_row)
         row.setContentsMargins(0, 0, 0, 0)
@@ -119,24 +113,23 @@ class GradebookTab(QWidget):
     def _build_toolbar(self) -> QHBoxLayout:
         self.add_button = PushButton(FluentIcon.ADD, "Thêm sinh viên", self)
         self.import_button = PushButton(FluentIcon.DOCUMENT, "Nhập từ file", self)
-        self.edit_button = PushButton("Sửa", self)
-        self.delete_button = PushButton("Xóa", self)
         self.save_button = PrimaryPushButton("Lưu", self)
         self.save_button.setMinimumWidth(96)
         self.state_label = make_label("", theme.SIZE_BODY, theme.INK_MUTED)
+        # Không cần ghi lại từng trọng số: tiêu đề cột của bảng đã có
+        self.locked_label = make_label(
+            "Trọng số đã khóa vì môn đã có điểm được lưu", theme.SIZE_BODY, theme.INK_MUTED
+        )
         self.add_button.clicked.connect(self.add_student)
         self.import_button.clicked.connect(self.import_file)
-        self.edit_button.clicked.connect(self.edit_student)
-        self.delete_button.clicked.connect(self.delete_students)
         self.save_button.clicked.connect(lambda: self.save())
 
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addWidget(self.import_button)
         row.addWidget(self.add_button)
-        row.addSpacing(16)  # tách nhóm thêm với nhóm sửa dòng đang chọn
-        row.addWidget(self.edit_button)
-        row.addWidget(self.delete_button)
+        row.addSpacing(8)
+        row.addWidget(self.locked_label)
         row.addStretch()
         row.addWidget(self.state_label)
         row.addSpacing(4)
@@ -155,9 +148,6 @@ class GradebookTab(QWidget):
 
     def update_state(self):
         book = self.gradebook
-        selected = self.table.selected_rows
-        self.edit_button.setEnabled(len(selected) == 1)
-        self.delete_button.setEnabled(bool(selected))
         self.table.setVisible(bool(book.rows))
         self.empty_label.setVisible(not book.rows)
 
@@ -166,8 +156,6 @@ class GradebookTab(QWidget):
             box.setEnabled(not locked)
         self.weights_row.setVisible(not locked)
         self.locked_label.setVisible(locked)
-        weights = ", ".join(f"{c.label} {book.weights[c.key]}%" for c in book.active)
-        self.locked_label.setText(f"Trọng số: {weights}. Đã khóa vì môn đã có điểm được lưu.")
         self.weights_label.setText(book.weights_message)
         self._color(self.weights_label, not book.weights_valid)
 
@@ -200,14 +188,15 @@ class GradebookTab(QWidget):
         if result:
             self._focus_row(self.model.add_student(*result))
 
-    def edit_student(self):
-        row = self.table.selected_rows[0]
+    def edit_student(self, row: int):
         result = FormDialog(StudentForm(self.gradebook, row), self).run()
         if result:
             self._focus_row(self.model.update_student(row, *result))
 
-    def delete_students(self):
-        self._confirm_and_delete(self.table.selected_rows)
+    def delete_student(self, row: int):
+        """Dòng được bấm nằm trong nhiều dòng đang chọn thì xóa tất cả các dòng đó."""
+        selected = self.table.selected_rows
+        self._confirm_and_delete(selected if row in selected else [row])
 
     def _confirm_and_delete(self, rows: list[int]):
         everyone = range(len(self.gradebook.rows))

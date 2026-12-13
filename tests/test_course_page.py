@@ -7,7 +7,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QAbstractItemView, QLineEdit
+from PyQt6.QtWidgets import QLineEdit
 from qfluentwidgets import MessageBox
 
 from app.accounts.rules import User
@@ -24,8 +24,10 @@ from app.courses.unsaved_dialog import UnsavedDialog
 from app.main_window import MainWindow
 from app.gradebook.gradebook_table import (
     DELETE,
+    EDIT,
     FIRST_SCORE,
     LETTER,
+    NAME,
     STATUS,
     TOTAL,
     GradebookDelegate,
@@ -198,10 +200,7 @@ def test_weights_lock_after_saving_a_score(qt_app, store, tab):
     assert not tab.weight_boxes["final"].isEnabled()
     # Các ô trọng số nhường chỗ cho một dòng chữ
     assert not tab.weights_row.isVisible() and tab.locked_label.isVisible()
-    assert tab.locked_label.text() == (
-        "Trọng số: Chuyên cần 10%, Bài tập 20%, Giữa kỳ 20%, Cuối kỳ 50%."
-        " Đã khóa vì môn đã có điểm được lưu."
-    )
+    assert tab.locked_label.text() == "Trọng số đã khóa vì môn đã có điểm được lưu"
     assert not tab.is_dirty and not tab.save_button.isEnabled()
 
 
@@ -276,11 +275,35 @@ def test_duplicate_code_is_rejected(qt_app, tab):
     assert len(tab.gradebook.rows) == 3
 
 
+def click_action(tab, row, column):
+    table = tab.table
+    cell_rect = table.visualRect(tab.model.index(row, column))
+    QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=cell_rect.center())
+
+
+def click_trash(tab, row):
+    click_action(tab, row, DELETE)
+
+
+def select_rows(tab, *rows):
+    """Chọn nhiều dòng như khi giữ Ctrl rồi bấm chuột."""
+    tab.table.clearSelection()
+    for row in rows:
+        QTest.mouseClick(
+            tab.table.viewport(),
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.ControlModifier,
+            tab.table.visualRect(tab.model.index(row, NAME)).center(),
+        )
+    assert tab.table.selected_rows == sorted(rows)
+
+
 def test_edit_keeps_scores(qt_app, tab):
     put(tab, 1, "8")
-    tab.table.selectRow(1)
+    tab.table.selectRow(0)  # đang chọn dòng khác thì vẫn sửa đúng dòng được bấm
     drive(FormDialog, fill_student("23NS022", "Bình Mới"))
-    tab.edit_button.click()
+    click_action(tab, 1, EDIT)
+    wait_until(qt_app, lambda: tab.is_dirty and tab.gradebook.rows[2].name == "Bình Mới")
     # Tên giờ là "Mới" nên xuống cuối bảng, điểm và con trỏ đi theo
     row = tab.gradebook.rows[2]
     assert (row.code, row.name, row.scores["attendance"]) == ("23NS022", "Bình Mới", Decimal("8.0"))
@@ -288,19 +311,42 @@ def test_edit_keeps_scores(qt_app, tab):
 
 
 def test_delete_selected_students(qt_app, tab):
-    tab.table.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
-    tab.table.selectRow(0)
-    tab.table.selectRow(2)
-    drive(MessageBox, lambda box: box.yesButton.click())
-    tab.delete_button.click()
+    select_rows(tab, 0, 2)
+    seen = drive(MessageBox, lambda box: box.yesButton.click())
+    click_trash(tab, 2)
+    wait_until(qt_app, lambda: len(tab.gradebook.rows) == 1)
+    assert seen[0].titleLabel.text() == "Xóa 2 sinh viên khỏi môn?"
     assert [r.code for r in tab.gradebook.rows] == ["23NS002"]
-    assert not tab.delete_button.isEnabled()
 
 
-def click_trash(tab, row):
-    table = tab.table
-    cell_rect = table.visualRect(tab.model.index(row, DELETE))
-    QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=cell_rect.center())
+def test_trash_outside_the_selection_deletes_one(qt_app, tab):
+    select_rows(tab, 0, 2)
+    drive(MessageBox, lambda box: box.yesButton.click())
+    click_trash(tab, 1)
+    wait_until(qt_app, lambda: len(tab.gradebook.rows) == 2)
+    assert [r.code for r in tab.gradebook.rows] == ["23NS001", "23NS003"]
+
+
+def test_dragging_off_the_trash_cancels(qt_app, tab):
+    viewport = tab.table.viewport()
+    trash = tab.table.visualRect(tab.model.index(1, DELETE)).center()
+    name = tab.table.visualRect(tab.model.index(1, NAME)).center()
+    asked = []
+    tab.table.delete_requested.connect(asked.append)
+    QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=trash)
+    QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=name)
+    qt_app.processEvents()
+    assert asked == [] and tab.table.selected_rows == [1]
+
+
+def test_clicking_an_action_keeps_the_score_being_typed(qt_app, tab):
+    index = tab.model.index(0, FIRST_SCORE)
+    tab.table.setCurrentIndex(index)
+    tab.table.edit(index)
+    QTest.keyClicks(tab.table.viewport().findChild(QLineEdit), "7")
+    drive(MessageBox, lambda box: box.cancelButton.click())
+    click_trash(tab, 1)
+    wait_until(qt_app, lambda: cell(tab, 0, FIRST_SCORE) == "7,0")
 
 
 def test_trash_deletes_only_its_own_row(qt_app, tab):
@@ -344,15 +390,10 @@ def choose_delete_all(confirm):
     return titles
 
 
-@pytest.mark.parametrize("use_trash", [True, False])
-def test_delete_all_students(qt_app, store, tab, use_trash):
+def test_delete_all_students(qt_app, store, tab):
     put(tab, 0, "8")
     titles = choose_delete_all(confirm=True)
-    if use_trash:
-        click_trash(tab, 1)
-    else:
-        tab.table.selectRow(1)
-        tab.delete_button.click()
+    click_trash(tab, 1)
     wait_until(qt_app, lambda: not tab.gradebook.rows)
     assert titles == ["Xóa Bình (23NS002) khỏi môn?", "Xóa tất cả 3 sinh viên khỏi môn?"]
     assert tab.empty_label.isVisible() and not tab.table.isVisible()
@@ -364,33 +405,33 @@ def test_delete_all_students(qt_app, store, tab, use_trash):
 
 def test_delete_all_asks_again_before_deleting(qt_app, tab):
     titles = choose_delete_all(confirm=False)
-    tab.table.selectRow(1)
-    tab.delete_button.click()
-    assert len(titles) == 2
+    click_trash(tab, 1)
+    wait_until(qt_app, lambda: len(titles) == 2)
     assert len(tab.gradebook.rows) == 3 and not tab.is_dirty
 
 
 def test_selecting_everyone_asks_only_once(qt_app, tab):
     tab.table.selectAll()
     seen = drive(DeleteBox, lambda box: box.yesButton.click())
-    tab.delete_button.click()
+    click_trash(tab, 1)
+    wait_until(qt_app, lambda: not tab.gradebook.rows)
     assert seen[0].titleLabel.text() == "Xóa tất cả 3 sinh viên khỏi môn?"
     assert not hasattr(seen[0], "all_button") and not tab.gradebook.rows
 
 
 def test_last_student_has_no_delete_all_button(qt_app, tab):
     tab.model.remove_students([0, 1])
-    tab.table.selectRow(0)
     seen = drive(DeleteBox, lambda box: box.cancelButton.click())
-    tab.delete_button.click()
+    click_trash(tab, 0)
+    wait_until(qt_app, lambda: seen)
     assert not hasattr(seen[0], "all_button") and len(tab.gradebook.rows) == 1
 
 
 def test_enter_never_deletes(qt_app, tab):
-    tab.table.selectRow(0)
     seen = drive(DeleteBox, lambda box: QTest.keyClick(box, Qt.Key.Key_Return))
-    tab.delete_button.click()
-    assert seen and len(tab.gradebook.rows) == 3
+    click_trash(tab, 0)
+    wait_until(qt_app, lambda: seen)
+    assert len(tab.gradebook.rows) == 3
 
 
 @pytest.mark.parametrize("rows", [[0], [0, 1]])
