@@ -41,7 +41,8 @@ Then = Callable[[], None] | None
 class Guide(NamedTuple):
     """Hướng dẫn hiện bên phải khi học kỳ chưa có gì để mở."""
 
-    text: str
+    title: str
+    note: str
     button: str
     action: Callable[[], None]
 
@@ -249,9 +250,15 @@ class CoursePanel(QWidget):
     def guide(self) -> Guide:
         year = self.current_year
         if year is None:
-            return Guide("Chưa có năm học nào.", "Thêm năm học", self.add_year)
+            return Guide(
+                "Chưa có năm học nào",
+                "Thêm năm học trước, sau đó thêm môn vào từng học kỳ.",
+                "Thêm năm học",
+                self.add_year,
+            )
         return Guide(
-            f"Học kỳ {self.semester} năm học {year.name} chưa có môn nào.",
+            f"Học kỳ {self.semester} chưa có môn học nào",
+            f"Năm học {year.name}",
             "Thêm môn học",
             self.add_course,
         )

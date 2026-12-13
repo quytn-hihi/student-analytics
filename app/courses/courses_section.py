@@ -3,32 +3,58 @@
 from typing import Callable
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QStackedWidget
-from qfluentwidgets import PrimaryPushButton
+from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import QFrame, QStackedWidget, QVBoxLayout
+from qfluentwidgets import FluentIcon, IconWidget, PrimaryPushButton
 
 from app.accounts.rules import User
 from app.courses.rules import Course
 from app.common.database import Database
+from app.shared_ui import theme
+from app.shared_ui.form import make_label
 from app.shared_ui.page import BasePage
 from app.courses.course_page import CoursePage
 from app.courses.course_panel import Guide
 
 
 class GuidePage(BasePage):
+    """Trang hiện khi chưa có môn để mở: một khung có biểu tượng, lời nhắn và nút làm tiếp."""
+
     def __init__(self, parent=None):
         super().__init__("guidePage", "Môn học", parent)
-        self.note = self.add_note("")
-        self.button = PrimaryPushButton("", self)
+        self.frame = QFrame(self)
+        self.frame.setObjectName("guideFrame")
+        self.frame.setStyleSheet(
+            f"#guideFrame {{ border: 1px solid {theme.LINE}; border-radius: 6px; }}"
+        )
+        icon = IconWidget(FluentIcon.DICTIONARY.colored(theme.ACCENT, theme.ACCENT), self.frame)
+        icon.setFixedSize(40, 40)
+        self.heading = make_label("", theme.SIZE_SECTION, theme.INK, QFont.Weight.DemiBold)
+        self.note = make_label("", theme.SIZE_BODY, theme.INK_MUTED)
+        self.button = PrimaryPushButton(FluentIcon.ADD, "", self.frame)
         self.button.clicked.connect(lambda: self._action())
-        self.body.addWidget(self.button, 0, Qt.AlignmentFlag.AlignLeft)
         self._action: Callable[[], None] = lambda: None
-        self.button.hide()
+
+        column = QVBoxLayout(self.frame)
+        column.setContentsMargins(24, 40, 24, 40)
+        column.setSpacing(0)
+        center = Qt.AlignmentFlag.AlignHCenter
+        column.addWidget(icon, 0, center)
+        column.addSpacing(14)
+        column.addWidget(self.heading, 0, center)
+        column.addSpacing(4)
+        column.addWidget(self.note, 0, center)
+        column.addSpacing(20)
+        column.addWidget(self.button, 0, center)
+        self.body.addWidget(self.frame)
+        self.frame.hide()  # đang tải thì chưa biết có môn hay không
 
     def show_guide(self, guide: Guide):
-        self.note.setText(guide.text)
+        self.heading.setText(guide.title)
+        self.note.setText(guide.note)
         self.button.setText(guide.button)
         self._action = guide.action
-        self.button.show()
+        self.frame.show()
 
 
 class CoursesSection(QStackedWidget):

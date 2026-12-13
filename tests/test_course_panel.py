@@ -228,14 +228,15 @@ def test_empty_year_shows_guide_for_first_semester(start, store):
     window = start()
     guide = window.courses_section.guide_page
     assert panel_of(window).semester == 1
-    assert guide.note.text() == "Học kỳ 1 năm học 2025–2026 chưa có môn nào."
+    assert guide.heading.text() == "Học kỳ 1 chưa có môn học nào"
+    assert guide.note.text() == "Năm học 2025–2026"
     assert guide.button.text() == "Thêm môn học" and guide.button.isVisible()
 
 
 def test_guide_leads_from_nothing_to_an_open_course(qt_app, start, store):
     window = start()
     guide = window.courses_section.guide_page
-    assert guide.note.text() == "Chưa có năm học nào."
+    assert guide.heading.text() == "Chưa có năm học nào"
     assert not panel_of(window).add_course_button.isEnabled()
 
     drive(FormDialog, submit(year=2025))
